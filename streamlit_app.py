@@ -63,6 +63,80 @@ iframe { border-radius: 12px; }
 """
 
 
+# Runs inside the game's frame. It lets the game fill the phone screen, which the small embedded box cannot do.
+FULLSCREEN_JS = r"""
+(function () {
+  var fe = null;
+  try { fe = window.frameElement; } catch (e) {}
+  if (!fe) return;
+  var pd = fe.ownerDocument, pw = pd.defaultView, mode = '', saved = null, btn = null;
+  var C = window.MB_CONFIG || {};
+  function fsEl() { return pd.fullscreenElement || pd.webkitFullscreenElement || null; }
+  function isFull() { return mode === 'overlay' || fsEl() === fe; }
+  function refresh() {
+    if (!btn) return;
+    btn.textContent = isFull() ? '✕' : '⛶';
+    btn.setAttribute('aria-label', isFull() ? 'Exit full screen' : 'Full screen');
+  }
+  function nudge() { setTimeout(function () { window.dispatchEvent(new Event('resize')); refresh(); }, 120); }
+  function overlayOn() {
+    if (mode === 'overlay') return;
+    mode = 'overlay'; saved = fe.getAttribute('style');
+    fe.style.cssText = 'position:fixed!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;' +
+      'height:100dvh!important;max-width:none!important;max-height:none!important;z-index:2147483000!important;' +
+      'border:0!important;border-radius:0!important;background:#000!important';
+    nudge();
+  }
+  function overlayOff() {
+    if (mode !== 'overlay') return;
+    mode = '';
+    if (saved === null) fe.removeAttribute('style'); else fe.setAttribute('style', saved);
+    nudge();
+  }
+  function enter() {
+    var req = fe.requestFullscreen || fe.webkitRequestFullscreen, pr = null;
+    if (req) { try { pr = req.call(fe); } catch (e) { pr = null; } }
+    var landscape = function () {
+      try { var o = pw.screen.orientation; if (o && o.lock) o.lock('landscape').catch(function () {}); } catch (e) {}
+    };
+    if (pr && pr.then) pr.then(landscape, overlayOn);
+    setTimeout(function () { if (!isFull()) overlayOn(); else landscape(); refresh(); }, 400);
+  }
+  function leave() {
+    var ex = pd.exitFullscreen || pd.webkitExitFullscreen;
+    if (fsEl() && ex) { try { ex.call(pd); } catch (e) {} }
+    overlayOff();
+    try { pw.screen.orientation.unlock(); } catch (e) {}
+    nudge();
+  }
+  function toggle() { if (isFull()) leave(); else enter(); }
+  window.MB_FULL = toggle;
+  pd.addEventListener('fullscreenchange', function () { nudge(); });
+  pd.addEventListener('webkitfullscreenchange', function () { nudge(); });
+  function build() {
+    btn = document.createElement('button');
+    btn.type = 'button';
+    btn.style.cssText = 'position:fixed;left:50%;bottom:calc(8px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);' +
+      'z-index:99999;width:40px;height:40px;border-radius:50%;border:1px solid rgba(255,255,255,.4);' +
+      'background:rgba(10,12,30,.6);color:#fff;font:700 18px/1 system-ui,sans-serif;padding:0;opacity:.75;cursor:pointer;touch-action:manipulation';
+    btn.addEventListener('click', function (e) { e.stopPropagation(); toggle(); });
+    document.body.appendChild(btn);
+    refresh();
+  }
+  if (document.body) build(); else document.addEventListener('DOMContentLoaded', build);
+  // on a phone, the first tap makes the game fill the screen (a tap is needed: browsers refuse full screen without one)
+  if (matchMedia('(pointer: coarse)').matches && C.autofill !== false) {
+    var once = function () {
+      document.removeEventListener('touchend', once, true);
+      document.removeEventListener('click', once, true);
+      if (!isFull()) enter();
+    };
+    document.addEventListener('touchend', once, true);
+    document.addEventListener('click', once, true);
+  }
+})();
+"""
+
 @st.cache_data(show_spinner=False)
 def load_game(mtime: float) -> str:
     return GAME_FILE.read_text(encoding="utf-8")
@@ -71,7 +145,7 @@ def load_game(mtime: float) -> str:
 def game_html(config: dict) -> str:
     html = load_game(GAME_FILE.stat().st_mtime)
     # the game reads window.MB_CONFIG on start, so put it before any of the game's scripts
-    inject = "<script>window.MB_CONFIG = " + json.dumps(config) + ";</script>"
+    inject = "<script>window.MB_CONFIG = " + json.dumps(config) + ";</script>\n<script>" + FULLSCREEN_JS + "</script>"
     return html.replace("<head>", "<head>\n" + inject, 1)
 
 
@@ -96,6 +170,8 @@ with st.sidebar:
     music = st.toggle("Music", value=True)
     sound = st.toggle("Sound effects", value=True)
     voice = st.toggle("Announcer voice", value=False, help="Can cause small pauses on some Android phones.")
+    autofill = st.toggle("Full screen on phones", value=True,
+                         help="The first tap on a phone makes the game fill the whole screen. Tap the round button at the bottom to come back.")
     st.divider()
     height = st.slider("Game height (pixels)", min_value=360, max_value=960, value=620, step=20)
     st.divider()
@@ -108,7 +184,7 @@ with st.sidebar:
     )
     st.caption("Open the downloaded file in any browser to play offline.")
 
-config = {"difficulty": difficulty, "music": music, "sound": sound, "voice": voice}
+config = {"difficulty": difficulty, "music": music, "sound": sound, "voice": voice, "autofill": autofill}
 if graphics == "Fast":
     config["quality"] = "low"
 elif graphics == "Sharp":
@@ -130,7 +206,8 @@ st.markdown(
 # ---------- the game ----------
 components.html(game_html(config), height=height, scrolling=False)
 st.markdown(
-    '<div class="mb-tip">Click the game once so it receives your keyboard. On a phone, turn it sideways and tap to start. '
+    '<div class="mb-tip">Tap the game to start. On a phone it fills the screen: turn the phone sideways, and tap the round '
+    "button at the bottom (✕) to come back. The ⛶ button does the same on a computer. "
     "Open the sidebar (top left arrow) for difficulty, graphics and sound.</div>",
     unsafe_allow_html=True,
 )
